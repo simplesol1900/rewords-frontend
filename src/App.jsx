@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
 
 export default function App() {
   const [imageId, setImageId] = useState(null);
@@ -14,11 +14,13 @@ export default function App() {
   const [zoom, setZoom] = useState(1);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
   const [exportFmt, setExportFmt] = useState("PNG");
   const [isDragging, setIsDragging] = useState(false);
 
   const processFile = (file) => {
     if (!file) return;
+    setErrorMsg("");
     setLoading(true);
     setUploadProgress(0);
 
@@ -35,19 +37,44 @@ export default function App() {
     };
 
     xhr.onload = () => {
-      const data = JSON.parse(xhr.responseText);
-      setImageId(data.image_id);
-      setOriginalSrc(data.image_base64);
-      setPreviewSrc(data.image_base64);
-      setDimensions({ width: data.width, height: data.height });
-      setBlocks(data.blocks);
-      setSelectedId(data.blocks[0]?.id || null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const data = JSON.parse(xhr.responseText);
+          setImageId(data.image_id);
+          setOriginalSrc(data.image_base64);
+          setPreviewSrc(data.image_base64);
+          setDimensions({ width: data.width, height: data.height });
+          setBlocks(data.blocks || []);
+          setSelectedId(data.blocks?.[0]?.id || null);
+        } catch {
+          setErrorMsg("Invalid server response. Make sure Colab backend is running.");
+        }
+      } else {
+        setErrorMsg(`Backend error (${xhr.status}): Check that your Colab server URL is active.`);
+      }
       setLoading(false);
     };
 
-    xhr.onerror = () => setLoading(false);
+    xhr.onerror = () => {
+      setErrorMsg(`Cannot reach backend at ${API_BASE}. Check Colab tunnel URL & CORS.`);
+      setLoading(false);
+    };
+
     xhr.send(formData);
   };
+
+  useEffect(() => {
+    const preventDefaults = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("dragover", preventDefaults);
+    window.addEventListener("drop", preventDefaults);
+    return () => {
+      window.removeEventListener("dragover", preventDefaults);
+      window.removeEventListener("drop", preventDefaults);
+    };
+  }, []);
 
   useEffect(() => {
     const handleParentMessage = async (event) => {
@@ -77,14 +104,19 @@ export default function App() {
   const handleRotateImage = async () => {
     if (!imageId) return;
     setLoading(true);
-    const res = await fetch(`${API_BASE}/api/rotate/${imageId}?degrees=90`, {
-      method: "POST",
-    });
-    const data = await res.json();
-    setOriginalSrc(data.image_base64);
-    setPreviewSrc(data.image_base64);
-    setDimensions({ width: data.width, height: data.height });
-    setBlocks(data.blocks);
+    setErrorMsg("");
+    try {
+      const res = await fetch(`${API_BASE}/api/rotate/${imageId}?degrees=90`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      setOriginalSrc(data.image_base64);
+      setPreviewSrc(data.image_base64);
+      setDimensions({ width: data.width, height: data.height });
+      setBlocks(data.blocks || []);
+    } catch {
+      setErrorMsg("Rotation failed. Check backend connection.");
+    }
     setLoading(false);
   };
 
@@ -100,14 +132,19 @@ export default function App() {
 
   const handleGenerate = async () => {
     setLoading(true);
-    const res = await fetch(`${API_BASE}/api/render`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ image_id: imageId, blocks, export_format: exportFmt }),
-    });
-    const data = await res.json();
-    setPreviewSrc(data.image_base64);
-    setShowOriginal(false);
+    setErrorMsg("");
+    try {
+      const res = await fetch(`${API_BASE}/api/render`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image_id: imageId, blocks, export_format: exportFmt }),
+      });
+      const data = await res.json();
+      setPreviewSrc(data.image_base64);
+      setShowOriginal(false);
+    } catch {
+      setErrorMsg("Render failed. Check backend connection.");
+    }
     setLoading(false);
   };
 
@@ -119,7 +156,26 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 font-sans select-none">
+    <div
+      onDragEnter={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDragging(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        const file = e.dataTransfer?.files?.[0];
+        if (file) processFile(file);
+      }}
+      className="flex h-screen bg-slate-950 text-slate-100 font-sans select-none"
+    >
       <aside className="w-80 border-r border-slate-800 flex flex-col bg-slate-900">
         <div className="p-4 border-b border-slate-800 flex justify-between items-center">
           <span className="font-bold text-lg tracking-tight text-indigo-400">Rewords Studio</span>
@@ -211,12 +267,6 @@ export default function App() {
 
             {previewSrc && (
               <>
-                <button
-                  onClick={handleSaveToSite}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-semibold"
-                >
-                  Save to Site
-                </button>
                 <div className="flex items-center bg-slate-800 rounded overflow-hidden">
                   <select
                     value={exportFmt}
@@ -235,21 +285,27 @@ export default function App() {
                     Download
                   </a>
                 </div>
+                <button
+                  onClick={handleSaveToSite}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-semibold"
+                >
+                  Save to Site
+                </button>
               </>
             )}
           </div>
         </header>
 
+        {errorMsg && (
+          <div className="bg-red-950/90 border-b border-red-700 px-4 py-2 text-xs text-red-200 flex justify-between items-center">
+            <span>{errorMsg}</span>
+            <button onClick={() => setErrorMsg("")} className="text-red-400 hover:text-white ml-4">✕</button>
+          </div>
+        )}
+
         <div
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            processFile(e.dataTransfer.files?.[0]);
-          }}
           className={`flex-1 overflow-auto flex items-center justify-center p-8 transition ${
-            isDragging ? "bg-indigo-950/30 border-2 border-dashed border-indigo-500" : "bg-slate-950"
+            isDragging ? "bg-indigo-950/40 border-2 border-dashed border-indigo-400" : "bg-slate-950"
           }`}
         >
           {previewSrc ? (
@@ -284,10 +340,14 @@ export default function App() {
             </div>
           ) : (
             <div className="text-center max-w-md p-10 border-2 border-dashed border-slate-800 rounded-2xl">
-              <p className="text-slate-300 font-medium mb-2">Drag & Drop an image here</p>
-              <p className="text-xs text-slate-500 mb-4">Supports full-resolution JPG, JPEG, PNG, and WEBP</p>
-              <label className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-medium cursor-pointer">
-                Browse Files
+              <p className="text-slate-300 font-medium mb-2 pointer-events-none">
+                {loading ? `Uploading & Scanning Image (${uploadProgress}%)...` : "Drag & Drop an image here"}
+              </p>
+              <p className="text-xs text-slate-500 mb-4 pointer-events-none">
+                Supports full-resolution JPG, JPEG, PNG, and WEBP
+              </p>
+              <label className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-medium cursor-pointer inline-block">
+                {loading ? "Processing..." : "Browse Files"}
                 <input
                   type="file"
                   accept=".jpg,.jpeg,.png,.webp"
@@ -300,7 +360,7 @@ export default function App() {
         </div>
       </main>
 
-      <aside className="w-76 border-l border-slate-800 p-4 bg-slate-900 overflow-y-auto space-y-4">
+      <aside className="w-80 border-l border-slate-800 p-4 bg-slate-900 overflow-y-auto space-y-4">
         <h2 className="font-semibold text-xs uppercase tracking-wider text-slate-400">Style & Typography</h2>
         {selectedBlock ? (
           <>
@@ -312,16 +372,11 @@ export default function App() {
                 className="w-full bg-slate-950 border border-slate-700 rounded p-2 text-xs"
               >
                 <option value="Roboto-Regular.ttf">Roboto Regular</option>
-                <option value="Lato-Regular.ttf">Lato Regular</option>
-                <option value="Lato-Bold.ttf">Lato Bold</option>
-                <option value="Inter-Regular.ttf">Inter Regular</option>
-                <option value="Poppins-Regular.ttf">Poppins Regular</option>
-                <option value="Poppins-Bold.ttf">Poppins Bold</option>
-                <option value="PlayfairDisplay-Regular.ttf">Playfair Display</option>
-                <option value="Montserrat-Regular.ttf">Montserrat</option>
-                <option value="Oswald-Regular.ttf">Oswald</option>
-                <option value="Merriweather-Regular.ttf">Merriweather</option>
-                <option value="Lora-Regular.ttf">Lora</option>
+                <option value="Roboto-Bold.ttf">Roboto Bold</option>
+                <option value="LiberationSans-Regular.ttf">Liberation Sans Regular</option>
+                <option value="LiberationSans-Bold.ttf">Liberation Sans Bold</option>
+                <option value="DejaVuSans.ttf">DejaVu Sans</option>
+                <option value="DejaVuSerif.ttf">DejaVu Serif</option>
               </select>
             </div>
 
