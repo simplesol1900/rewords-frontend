@@ -17,6 +17,14 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState("");
   const [exportFmt, setExportFmt] = useState("PNG");
   const [isDragging, setIsDragging] = useState(false);
+  const [mobileTab, setMobileTab] = useState("text");
+
+  const fitZoomToScreen = (imgW) => {
+    if (!imgW) return 1;
+    const isMobile = window.innerWidth < 768;
+    const availableW = isMobile ? window.innerWidth - 32 : window.innerWidth - 680;
+    return Math.max(0.15, Math.min(1, Number((availableW / imgW).toFixed(2))));
+  };
 
   const processFile = (file) => {
     if (!file) return;
@@ -44,19 +52,21 @@ export default function App() {
           setOriginalSrc(data.image_base64);
           setPreviewSrc(data.image_base64);
           setDimensions({ width: data.width, height: data.height });
+          setZoom(fitZoomToScreen(data.width));
           setBlocks(data.blocks || []);
           setSelectedId(data.blocks?.[0]?.id || null);
+          setMobileTab("text");
         } catch {
-          setErrorMsg("Invalid server response. Make sure Colab backend is running.");
+          setErrorMsg("Invalid server response. Make sure backend is running.");
         }
       } else {
-        setErrorMsg(`Backend error (${xhr.status}): Check that your Colab server URL is active.`);
+        setErrorMsg(`Backend error (${xhr.status}): Check that your server URL is active.`);
       }
       setLoading(false);
     };
 
     xhr.onerror = () => {
-      setErrorMsg(`Cannot reach backend at ${API_BASE}. Check Colab tunnel URL & CORS.`);
+      setErrorMsg(`Cannot reach backend at ${API_BASE}. Check tunnel URL & CORS.`);
       setLoading(false);
     };
 
@@ -89,6 +99,27 @@ export default function App() {
     return () => window.removeEventListener("message", handleParentMessage);
   }, []);
 
+  const handleDownload = async () => {
+    if (!previewSrc) return;
+    try {
+      const res = await fetch(previewSrc);
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = `rewords-output.${exportFmt.toLowerCase()}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+    } catch {
+      const link = document.createElement("a");
+      link.href = previewSrc;
+      link.download = `rewords-output.${exportFmt.toLowerCase()}`;
+      link.click();
+    }
+  };
+
   const handleSaveToSite = () => {
     if (!previewSrc) return;
     window.parent.postMessage(
@@ -113,6 +144,7 @@ export default function App() {
       setOriginalSrc(data.image_base64);
       setPreviewSrc(data.image_base64);
       setDimensions({ width: data.width, height: data.height });
+      setZoom(fitZoomToScreen(data.width));
       setBlocks(data.blocks || []);
     } catch {
       setErrorMsg("Rotation failed. Check backend connection.");
@@ -174,10 +206,15 @@ export default function App() {
         const file = e.dataTransfer?.files?.[0];
         if (file) processFile(file);
       }}
-      className="flex h-screen bg-slate-950 text-slate-100 font-sans select-none"
+      className="flex flex-col md:flex-row h-[100dvh] bg-slate-950 text-slate-100 font-sans select-none overflow-hidden"
     >
-      <aside className="w-80 border-r border-slate-800 flex flex-col bg-slate-900">
-        <div className="p-4 border-b border-slate-800 flex justify-between items-center">
+      {/* LEFT SIDEBAR: Detected Text Layers */}
+      <aside
+        className={`${
+          mobileTab === "text" ? "flex" : "hidden"
+        } md:flex w-full md:w-80 h-[44dvh] md:h-full order-2 md:order-1 border-t md:border-t-0 md:border-r border-slate-800 flex-col bg-slate-900 shrink-0`}
+      >
+        <div className="hidden md:flex p-4 border-b border-slate-800 justify-between items-center">
           <span className="font-bold text-lg tracking-tight text-indigo-400">Rewords Studio</span>
           <label className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded text-xs cursor-pointer font-semibold">
             + New Image
@@ -190,7 +227,7 @@ export default function App() {
           </label>
         </div>
 
-        <div className="p-3 border-b border-slate-800">
+        <div className="p-2.5 md:p-3 border-b border-slate-800">
           <input
             type="text"
             placeholder="Filter detected text..."
@@ -200,14 +237,14 @@ export default function App() {
           />
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+        <div className="flex-1 overflow-y-auto p-2.5 md:p-3 space-y-2">
           {filteredBlocks.map((b) => {
             const isModified = b.edited_text !== b.original_text;
             return (
               <div
                 key={b.id}
                 onClick={() => setSelectedId(b.id)}
-                className={`p-3 rounded-lg border cursor-pointer transition ${
+                className={`p-2.5 md:p-3 rounded-lg border cursor-pointer transition ${
                   selectedId === b.id
                     ? "border-indigo-500 bg-slate-800"
                     : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
@@ -232,37 +269,54 @@ export default function App() {
               </div>
             );
           })}
+          {filteredBlocks.length === 0 && (
+            <p className="text-xs text-slate-500 text-center py-6">
+              {imageId ? "No matching text blocks." : "Upload an image to detect text."}
+            </p>
+          )}
         </div>
       </aside>
 
-      <main className="flex-1 flex flex-col overflow-hidden">
-        <header className="h-14 border-b border-slate-800 px-5 flex items-center justify-between bg-slate-900/60">
-          <div className="flex items-center gap-2">
-            <button onClick={() => setZoom((z) => Math.max(0.2, z - 0.15))} className="px-2.5 py-1 bg-slate-800 rounded text-sm">-</button>
-            <span className="text-xs w-12 text-center font-mono">{Math.round(zoom * 100)}%</span>
-            <button onClick={() => setZoom((z) => Math.min(3, z + 0.15))} className="px-2.5 py-1 bg-slate-800 rounded text-sm">+</button>
-            <button onClick={handleRotateImage} disabled={!imageId} className="ml-2 px-3 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded text-xs">
-              Rotate 90°
+      {/* CENTER WORKSPACE: Canvas & Responsive Toolbar */}
+      <main className="flex-1 flex flex-col overflow-hidden order-1 md:order-2 min-h-0">
+        <header className="border-b border-slate-800 px-3 md:px-4 py-2 flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 shrink-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <label className="md:hidden px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 rounded text-xs cursor-pointer font-semibold whitespace-nowrap">
+              + Image
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp"
+                onChange={(e) => processFile(e.target.files?.[0])}
+                className="hidden"
+              />
+            </label>
+            <button onClick={() => setZoom((z) => Math.max(0.15, Number((z - 0.15).toFixed(2))))} className="px-2 py-1 bg-slate-800 rounded text-xs">-</button>
+            <span className="text-[11px] w-10 text-center font-mono">{Math.round(zoom * 100)}%</span>
+            <button onClick={() => setZoom((z) => Math.min(3, Number((z + 0.15).toFixed(2))))} className="px-2 py-1 bg-slate-800 rounded text-xs">+</button>
+            <button onClick={handleRotateImage} disabled={!imageId} className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 rounded text-xs whitespace-nowrap">
+              Rotate
             </button>
             {previewSrc && (
               <button
                 onMouseDown={() => setShowOriginal(true)}
                 onMouseUp={() => setShowOriginal(false)}
                 onMouseLeave={() => setShowOriginal(false)}
-                className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs"
+                onTouchStart={() => setShowOriginal(true)}
+                onTouchEnd={() => setShowOriginal(false)}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs whitespace-nowrap"
               >
-                Hold to Compare
+                Compare
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
             <button
               onClick={handleGenerate}
               disabled={!imageId || loading}
-              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded text-xs font-semibold"
+              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 rounded text-xs font-semibold whitespace-nowrap"
             >
-              {loading ? `Processing (${uploadProgress}%)...` : "Generate Edited Image"}
+              {loading ? `Wait (${uploadProgress}%)` : "Generate"}
             </button>
 
             {previewSrc && (
@@ -271,25 +325,26 @@ export default function App() {
                   <select
                     value={exportFmt}
                     onChange={(e) => setExportFmt(e.target.value)}
-                    className="bg-slate-800 text-xs px-2 py-1.5 border-r border-slate-700 focus:outline-none"
+                    className="bg-slate-800 text-xs px-1.5 py-1.5 border-r border-slate-700 focus:outline-none"
                   >
                     <option value="PNG">PNG</option>
                     <option value="WEBP">WEBP</option>
                     <option value="JPG">JPG</option>
                   </select>
-                  <a
-                    href={previewSrc}
-                    download={`rewords-output.${exportFmt.toLowerCase()}`}
-                    className="px-3 py-1.5 hover:bg-slate-700 text-xs font-semibold"
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="px-2.5 py-1.5 hover:bg-slate-700 text-xs font-semibold whitespace-nowrap cursor-pointer"
                   >
                     Download
-                  </a>
+                  </button>
                 </div>
                 <button
+                  type="button"
                   onClick={handleSaveToSite}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-semibold"
+                  className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-semibold whitespace-nowrap"
                 >
-                  Save to Site
+                  Save
                 </button>
               </>
             )}
@@ -297,20 +352,20 @@ export default function App() {
         </header>
 
         {errorMsg && (
-          <div className="bg-red-950/90 border-b border-red-700 px-4 py-2 text-xs text-red-200 flex justify-between items-center">
+          <div className="bg-red-950/90 border-b border-red-700 px-3 py-2 text-xs text-red-200 flex justify-between items-center shrink-0">
             <span>{errorMsg}</span>
-            <button onClick={() => setErrorMsg("")} className="text-red-400 hover:text-white ml-4">✕</button>
+            <button onClick={() => setErrorMsg("")} className="text-red-400 hover:text-white ml-3">✕</button>
           </div>
         )}
 
         <div
-          className={`flex-1 overflow-auto flex items-center justify-center p-8 transition ${
+          className={`flex-1 overflow-auto flex items-center justify-center p-4 md:p-8 transition ${
             isDragging ? "bg-indigo-950/40 border-2 border-dashed border-indigo-400" : "bg-slate-950"
           }`}
         >
           {previewSrc ? (
             <div
-              className="relative shadow-2xl"
+              className="relative shadow-2xl shrink-0"
               style={{ width: dimensions.width * zoom, height: dimensions.height * zoom }}
             >
               <img
@@ -339,9 +394,9 @@ export default function App() {
                 ))}
             </div>
           ) : (
-            <div className="text-center max-w-md p-10 border-2 border-dashed border-slate-800 rounded-2xl">
-              <p className="text-slate-300 font-medium mb-2 pointer-events-none">
-                {loading ? `Uploading & Scanning Image (${uploadProgress}%)...` : "Drag & Drop an image here"}
+            <div className="text-center max-w-md w-full p-6 md:p-10 border-2 border-dashed border-slate-800 rounded-2xl">
+              <p className="text-slate-300 font-medium mb-2 text-sm md:text-base pointer-events-none">
+                {loading ? `Uploading & Scanning (${uploadProgress}%)...` : "Drag & Drop an image here"}
               </p>
               <p className="text-xs text-slate-500 mb-4 pointer-events-none">
                 Supports full-resolution JPG, JPEG, PNG, and WEBP
@@ -358,10 +413,35 @@ export default function App() {
             </div>
           )}
         </div>
+
+        {/* MOBILE PANEL SWITCHER BAR */}
+        <div className="flex md:hidden border-t border-slate-800 bg-slate-900 shrink-0">
+          <button
+            onClick={() => setMobileTab("text")}
+            className={`flex-1 py-2.5 text-xs font-semibold border-b-2 ${
+              mobileTab === "text" ? "border-indigo-500 text-indigo-400" : "border-transparent text-slate-400"
+            }`}
+          >
+            Text Layers ({blocks.length})
+          </button>
+          <button
+            onClick={() => setMobileTab("style")}
+            className={`flex-1 py-2.5 text-xs font-semibold border-b-2 ${
+              mobileTab === "style" ? "border-indigo-500 text-indigo-400" : "border-transparent text-slate-400"
+            }`}
+          >
+            Style & Font
+          </button>
+        </div>
       </main>
 
-      <aside className="w-80 border-l border-slate-800 p-4 bg-slate-900 overflow-y-auto space-y-4">
-        <h2 className="font-semibold text-xs uppercase tracking-wider text-slate-400">Style & Typography</h2>
+      {/* RIGHT INSPECTOR: Typography & Effects */}
+      <aside
+        className={`${
+          mobileTab === "style" ? "block" : "hidden"
+        } md:block w-full md:w-80 h-[44dvh] md:h-full order-3 border-t md:border-t-0 md:border-l border-slate-800 p-4 bg-slate-900 overflow-y-auto space-y-4 shrink-0`}
+      >
+        <h2 className="hidden md:block font-semibold text-xs uppercase tracking-wider text-slate-400">Style & Typography</h2>
         {selectedBlock ? (
           <>
             <div>
@@ -493,7 +573,7 @@ export default function App() {
             </div>
           </>
         ) : (
-          <p className="text-xs text-slate-500">Click any text box on the canvas or sidebar to edit styles.</p>
+          <p className="text-xs text-slate-500">Tap any text box on the canvas or Text Layers tab to edit styles.</p>
         )}
       </aside>
     </div>
